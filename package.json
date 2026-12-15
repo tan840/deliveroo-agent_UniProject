@@ -13,13 +13,14 @@
   "author": "Marco",
   "license": "ISC",
   "devDependencies": {
-    "dotenv": "^16.0.3",
+    "dotenv": "^16.6.1",
     "getopts": "^2.3.0"
   },
   "dependencies": {
     "@unitn-asa/deliveroo-js-sdk": "^3.0.3",
     "@unitn-asa/pddl-client": "^1.7.7",
     "argparse": "^2.0.1",
-    "openai": "^6.37.0"
+    "duck-duck-scrape": "^2.2.7",
+    "openai": "^6.49.0"
   }
 }

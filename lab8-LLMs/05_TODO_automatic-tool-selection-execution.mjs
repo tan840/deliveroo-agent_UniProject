@@ -7,7 +7,8 @@ import { stdin as input, stdout as output } from "node:process";
 // 1. LiteLLM Configuration
 // ==========================================
 
-const baseURL = process.env.LITELLM_BASE_URL || "https://llm.bears.disi.unitn.it/v1";
+const baseURL =
+  process.env.LITELLM_BASE_URL || "https://llm.bears.disi.unitn.it/v1";
 const apiKey = process.env.LITELLM_API_KEY;
 const MODEL = process.env.LOCAL_MODEL || "llama-3.3-70b-lmstudio";
 
@@ -15,7 +16,9 @@ if (!apiKey) {
   console.error("Error: missing LITELLM_API_KEY in .env file");
   process.exit(1);
 }
-console.log(`Using OpenAI-like service at ${baseURL} with model ${MODEL} and token ${apiKey}`);
+console.log(
+  `Using OpenAI-like service at ${baseURL} with model ${MODEL} and token ${apiKey}`,
+);
 
 // ==========================================
 // 2. OpenAI-compatible client
@@ -37,7 +40,7 @@ function calculate(expression) {
     // Demo only: eval is unsafe for production
     return String(eval(expression));
   } catch (error) {
-    return `Error: ${error.message}`;
+    return `Error: ${error instanceof Error ? error.message : String(error)}`;
   }
 }
 
@@ -62,9 +65,15 @@ function calculate(expression) {
 //
 // Suggested signature:
 //
-// async function callModel(messages, { temperature = 0.1 } = {}) {
-//   ...
-// }
+async function callModel(messages, { temperature = 0.1 } = {}) {
+  const response = await client.chat.completions.create({
+    model: MODEL,
+    messages,
+    temperature,
+  });
+
+  return response.choices?.[0]?.message?.content ?? "";
+}
 
 // ==========================================
 // 5. Parse model action
@@ -91,9 +100,19 @@ function calculate(expression) {
 //
 // Suggested signature:
 //
-// function extractAction(text) {
-//   ...
-// }
+function extractAction(text) {
+  const actionMatch = text.match(/Action:\s*(\w+)/);
+  const actionInputMatch = text.match(/Action Input:\s*(.+)/);
+
+  if (!actionMatch || !actionInputMatch) {
+    return null;
+  }
+
+  return {
+    action: actionMatch[1],
+    actionInput: actionInputMatch[1],
+  };
+}
 
 // ==========================================
 // 6. Prompts
@@ -130,7 +149,19 @@ If no tool is needed, answer normally.
 // and that it must write a clear final answer.
 
 const FINAL_ANSWER_PROMPT = `
-TODO: write the final-answer prompt here
+You are an AI assistant writing the final answer for the user.
+
+You will receive:
+- the original user request;
+- the assistant decision (the Action and Action Input);
+- the tool observation (the result of the tool).
+
+Write a clear, short answer to the original user request, based on the observation.
+
+Rules:
+- Trust the observation. Do not redo the calculation yourself.
+- Do not output "Action:" or "Action Input:" lines.
+- If the observation starts with "Error:", politely explain that the calculation could not be done.
 `.trim();
 
 // ==========================================
@@ -199,14 +230,13 @@ while (true) {
   // 4.2: Store the result in a variable called assistantDecision and save it in the messages array.
   //
   // Hint:
-  // const assistantDecision = "TODO"
-  //   messages.push({
-  //  TODO
-  //});
+  const assistantDecision = await callModel(messages, { temperature: 0.1 });
+  messages.push({
+    role: "assistant",
+    content: assistantDecision,
+  });
 
   console.log(`Assistant decision:\n${assistantDecision}\n`);
-
-
 
   // TODO 6:
   // Parse the assistant decision using extractAction(...).
@@ -219,7 +249,7 @@ while (true) {
   //
   // the program must extract the tool name and input before it can execute anything.
 
-  const parsedAction = null;
+  const parsedAction = extractAction(assistantDecision);
 
   // CASE A:
   // If no action was found, the model already answered directly.
@@ -250,8 +280,11 @@ while (true) {
   // If action === "calculate", call calculate(actionInput).
   // Otherwise, return an error such as:
   // Error: unknown tool '<tool name>'
-
-  observation = "TODO";
+  if (action === "calculate") {
+    observation = calculate(actionInput);
+  } else {
+    observation = `Error: unknown tool '${action}'`;
+  }
 
   console.log(`[Observation: ${observation}]\n`);
 
@@ -291,7 +324,22 @@ while (true) {
   //   { temperature: 0.1 }
   // );
 
-  const finalAnswer = "TODO";
+  const finalAnswer = await callModel(
+    [
+      {
+        role: "system",
+        content: FINAL_ANSWER_PROMPT,
+      },
+      {
+        role: "user",
+        content:
+          `Original user request:\n${userInput}\n\n` +
+          `Assistant decision:\n${assistantDecision}\n\n` +
+          `Tool observation:\n${observation}`,
+      },
+    ],
+    { temperature: 0.1 },
+  );
 
   console.log(`Assistant: ${finalAnswer}\n`);
 
@@ -307,7 +355,6 @@ while (true) {
 rl.close();
 
 console.log("\nChat ended.");
-
 
 // Test examples:
 // How much is 12 * 7?

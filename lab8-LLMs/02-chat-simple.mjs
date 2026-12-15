@@ -30,6 +30,7 @@ const client = new OpenAI({
 // 3. Conversation memory
 // ==========================================
 
+/** @type {import("openai").OpenAI.Chat.ChatCompletionMessageParam[]} */
 const messages = [
   {
     role: "system",
@@ -41,12 +42,9 @@ const messages = [
 // ==========================================
 // 4. Terminal chat loop
 // ==========================================
-
-const rl = readline.createInterface({ input, output });
-
-console.log("Mini chat started.");
 console.log("Type your message and press Enter.");
 console.log("Type 'exit' to quit.\n");
+const rl = readline.createInterface({ input, output });
 
 while (true) {
   const userInput = await rl.question("You: ");

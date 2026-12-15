@@ -7,7 +7,8 @@ import { stdin as input, stdout as output } from "node:process";
 // 1. LiteLLM Configuration
 // ==========================================
 
-const baseURL = process.env.LITELLM_BASE_URL || "https://llm.bears.disi.unitn.it/v1";
+const baseURL =
+  process.env.LITELLM_BASE_URL || "https://llm.bears.disi.unitn.it/v1";
 const apiKey = process.env.LITELLM_API_KEY;
 const MODEL = process.env.LOCAL_MODEL || "llama-3.3-70b-lmstudio";
 
@@ -15,7 +16,9 @@ if (!apiKey) {
   console.error("Error: missing LITELLM_API_KEY in .env file");
   process.exit(1);
 }
-console.log(`Using OpenAI-like service at ${baseURL} with model ${MODEL} and token ${apiKey}`);
+console.log(
+  `Using OpenAI-like service at ${baseURL} with model ${MODEL} and token ${apiKey}`,
+);
 
 // ==========================================
 // 2. OpenAI-compatible client
@@ -35,7 +38,7 @@ function calculate(expression) {
     // Demo only: eval is unsafe for production
     return String(eval(expression));
   } catch (error) {
-    return `Error: ${error.message}`;
+    return `Error: ${error instanceof Error ? error.message : String(error)}`;
   }
 }
 
@@ -76,7 +79,7 @@ function getCurrentTime(location) {
 
     return `The current local time in ${config.city} is ${formattedDate} ${formattedTime} (${config.timeZone}).`;
   } catch (error) {
-    return `Error: ${error.message}`;
+    return `Error: ${error instanceof Error ? error.message : String(error)}`;
   }
 }
 
@@ -106,7 +109,8 @@ function getCurrentTime(location) {
 // };
 
 const TOOLS = {
-  // TODO: add tools here
+  calculate,
+  get_current_time: getCurrentTime,
 };
 
 // ==========================================
@@ -153,9 +157,24 @@ function extractAction(text) {
 // The model does not inspect the TOOLS object.
 // It only knows the tools that we describe in the prompt.
 
-
 const ACTION_PROMPT = `
-YOUR PROMPT
+You are an AI assistant.
+
+Available tools:
+- calculate: performs mathematical calculations. Input is a mathematical expression, e.g. 12 * 7
+- get_current_time: returns the current local time in a city. Input is only the city name, e.g. Rome
+
+Rules:
+- If the user needs a calculation, do not compute it yourself: use calculate.
+- If the user asks for the current time, do not guess it: use get_current_time.
+- Use only one tool at a time.
+
+To use a tool, respond exactly in this format and nothing else:
+
+Action: <tool name>
+Action Input: <input>
+
+If no tool is needed, answer normally.
 `.trim();
 
 const FINAL_ANSWER_PROMPT = `
@@ -272,7 +291,13 @@ while (true) {
   //   observation = `Error: unknown tool '${action}'. Available tools: ${Object.keys(TOOLS).join(", ")}`;
   // }
 
-  observation = "TODO: execute the selected tool through TOOLS";
+  if (TOOLS[action]) {
+
+    console.log(`[System executing tool: ${action}("${actionInput}")]`);
+    observation = await TOOLS[action](actionInput);
+  } else {
+    observation = `Error: unknown tool '${action}'. Available tools: ${Object.keys(TOOLS).join(", ")}`;
+  }
 
   console.log(`[Observation: ${observation}]\n`);
 
@@ -297,7 +322,7 @@ while (true) {
           `Tool observation:\n${observation}`,
       },
     ],
-    { temperature: 0.1 }
+    { temperature: 0.1 },
   );
 
   console.log(`Assistant: ${finalAnswer}\n`);
@@ -314,7 +339,6 @@ while (true) {
 rl.close();
 
 console.log("\nChat ended.");
-
 
 // Test examples:
 // How much is 12 * 7?

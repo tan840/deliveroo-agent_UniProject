@@ -32,11 +32,11 @@ const response = await client.chat.completions.create({
   model: MODEL,
   messages: [
     {
-      role: "user",
-      content: "Explain the defference between an LLM and an LLM-based agentic AI system in one sentence.",
+      role: "system",
+      content: "What is my name?",
     },
   ],
-  temperature: 0.1,
+  temperature: 1,
 });
 
 console.log(response.choices[0].message.content);
