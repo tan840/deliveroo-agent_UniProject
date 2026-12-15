@@ -1,7 +1,7 @@
 /**
  * agent.js — the control loop that wires everything together.
  *
- * This is the full BDI cycle from the roadmap:
+ * This is the full BDI cycle:
  *
  *   sensing ──▶ BELIEFS ──▶ OPTIONS ──▶ FILTER ──▶ INTENTION ──▶ PLAN ──▶ ACT
  *      ▲                                                                   │
@@ -167,7 +167,7 @@ export class Agent {
       console.log(`picked up ${Array.isArray(picked) ? picked.length : '?'} parcel(s)`);
     }
     // Couldn't get there: ignore this parcel for a while, otherwise the next
-    // decision would choose the same stuck target again (postmortem bug #5).
+    // decision would choose the same stuck target again.
     if (result === 'unreachable' || result === 'blocked' || result === 'failed') {
       this.beliefs.ignoreParcel(id, TUNABLES.UNREACHABLE_COOLDOWN_MS);
     }
@@ -278,7 +278,7 @@ export class Agent {
           this.beliefs.onPutDown(dropped);
         }
         // Opportunistic pickup: I'm standing on a free parcel and have room,
-        // so grab it on the way (postmortem bug #6).
+        // so grab it on the way.
         if (this.beliefs.carrying.size < this.capacity && this.beliefs.hasParcelAt(here.x, here.y)) {
           const picked = await this._tryPickup();
           this.beliefs.onPickedUp(picked, here);
