@@ -33,6 +33,9 @@ const ARROW_DIR = { '↑': 'up', '↓': 'down', '→': 'right', '←': 'left' };
 
 const key = (x, y) => `${x},${y}`;
 
+/** A tile's type as a string. Older servers send a `delivery` flag instead. */
+const tileType = (t) => String(t.type ?? (t.delivery ? '2' : '3'));
+
 export class Grid {
   constructor() {
     /** @type {Map<string,string>} "x,y" -> tile type */
@@ -59,19 +62,35 @@ export class Grid {
     this.width = width;
     this.height = height;
     this.tiles.clear();
+    for (const t of tiles || []) this.tiles.set(key(t.x, t.y), tileType(t));
+    this._rebuild();
+  }
+
+  /**
+   * One tile changed during the game (server 'tile' event, e.g. an admin
+   * edited the map). Update it and recompute everything derived from tiles.
+   * @param {{x:number,y:number,type?:string,delivery?:boolean}} tile
+   */
+  updateTile(tile) {
+    const k = key(tile.x, tile.y);
+    const type = tileType(tile);
+    if (this.tiles.get(k) === type) return; // nothing really changed
+    this.tiles.set(k, type);
+    this._rebuild();
+  }
+
+  /**
+   * Recompute the lists and tables that depend on the tiles. Done when the
+   * map loads or a tile changes, NOT on every decision (that keeps it fast).
+   */
+  _rebuild() {
     this.deliveries = [];
     this.spawners = [];
-    for (const t of tiles || []) {
-      // Normalise: prefer an explicit type; fall back to the older boolean flag.
-      let type = t.type;
-      if (type === undefined) type = t.delivery ? '2' : '3';
-      type = String(type);
-      this.tiles.set(key(t.x, t.y), type);
-      if (this.isDeliveryType(type)) this.deliveries.push({ x: t.x, y: t.y });
-      if (type === '1') this.spawners.push({ x: t.x, y: t.y });
+    for (const [k, type] of this.tiles) {
+      const [x, y] = k.split(',').map(Number);
+      if (this.isDeliveryType(type)) this.deliveries.push({ x, y });
+      if (type === '1') this.spawners.push({ x, y });
     }
-    // The map never changes during a game, so these are computed ONCE here
-    // instead of on every decision.
     this._computeDeliveryDistances();
     this._computeWaitSpot();
   }

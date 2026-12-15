@@ -2,7 +2,11 @@
 
 Result: bottom 3 of 15. Symptoms: **slow**, **skipped parcels**, **ignored the capacity setting**, **looked confused**.
 
-> Status 15 Dec: most fixes are in the uncommitted working copy of `src/`. #1 (sight edge) is still open. Check each item against the current code (Plan step 0.3).
+> Status 15 Dec (end of Phase 0): **all 8 fixed** and tested on 6 local maps (see `docs/log.md`).
+> #1 is now solved with `sensing.positions` (the server's own list of visible tiles). Note: the current
+> server version actually uses `dx+dy <= observation_distance`, not `<`, so the safest fix was to stop guessing.
+> Also found: with `observation_distance = -1` the server sends no sensing to a bot standing still (server bug);
+> the bot now steps once when sensing goes quiet.
 
 | # | Bug | Where | Symptom |
 |---|-----|-------|---------|

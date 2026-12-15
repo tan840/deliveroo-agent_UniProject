@@ -34,6 +34,17 @@ export class Beliefs {
 
     /** @type {Map<string, number>} parcel id -> time I picked it up (ms) */
     this.recentlyPicked = new Map();
+
+    /** @type {Map<string, number>} parcel id -> ignore it until this time (ms) */
+    this.ignoredParcels = new Map();
+
+    /**
+     * Tiles the server says I can see right now (`sensing.positions`), and the
+     * tile I stood on when it said so. null until the first sensing.
+     * @type {Set<string>|null}
+     */
+    this.visible = null;
+    this.visibleFrom = null;
   }
 
   /** Update my own position/score from a sensed self object or a move result. */
@@ -63,6 +74,14 @@ export class Beliefs {
   applySensing(sensing) {
     const now = Date.now();
     if (sensing.self) this.updateMe(sensing.self);
+
+    // The exact list of tiles I can see. Using it is more reliable than
+    // re-computing "distance <= observation_distance" ourselves: the server's
+    // rule has changed between versions (< vs <=).
+    if (Array.isArray(sensing.positions)) {
+      this.visible = new Set(sensing.positions.map((p) => `${p.x},${p.y}`));
+      this.visibleFrom = this.myTile;
+    }
 
     // --- Parcels -----------------------------------------------------------
     const sensedIds = new Set();
@@ -120,6 +139,9 @@ export class Beliefs {
     for (const [id, pickedAt] of this.recentlyPicked) {
       if (now - pickedAt > 1000) this.recentlyPicked.delete(id);
     }
+    for (const [id, until] of this.ignoredParcels) {
+      if (until <= now) this.ignoredParcels.delete(id);
+    }
 
     // --- Agents ------------------------------------------------------------
     const sensedAgents = new Set();
@@ -144,7 +166,13 @@ export class Beliefs {
   _withinObservation(x, y) {
     if (this.observationDistance === -1) return true; // unlimited sight
     const me = this.myTile;
-    return Math.abs(me.x - x) + Math.abs(me.y - y) <= this.observationDistance;
+    // Best: the server's own list, if it was made from where I stand now.
+    if (this.visible && this.visibleFrom?.x === me.x && this.visibleFrom?.y === me.y) {
+      return this.visible.has(`${Math.round(x)},${Math.round(y)}`);
+    }
+    // Fallback: the stricter rule (<). Wrongly keeping a parcel for a moment
+    // is cheaper than wrongly forgetting one I can actually see.
+    return Math.abs(me.x - x) + Math.abs(me.y - y) < this.observationDistance;
   }
 
   /**
@@ -160,11 +188,29 @@ export class Beliefs {
   /** Free parcels I could go and pick up, each with its decayed reward. */
   availableParcels() {
     const out = [];
+    const now = Date.now();
     for (const p of this.parcels.values()) {
+      if ((this.ignoredParcels.get(p.id) ?? 0) > now) continue; // cooling down
       const r = this.rewardNow(p);
       if (r > 0) out.push({ ...p, reward: r });
     }
     return out;
+  }
+
+  /**
+   * Don't consider this parcel for `ms` milliseconds. Used when I failed to
+   * reach it, so I don't choose the same stuck target again straight away.
+   */
+  ignoreParcel(id, ms) {
+    this.ignoredParcels.set(id, Date.now() + ms);
+  }
+
+  /** Do I believe a free parcel is lying on tile (x,y)? */
+  hasParcelAt(x, y) {
+    for (const p of this.parcels.values()) {
+      if (p.x === x && p.y === y) return true;
+    }
+    return false;
   }
 
   /** Total decayed value of everything I'm carrying right now. */

@@ -50,16 +50,22 @@ The ⚖️ lines say which slide requirement each phase fulfils. That's what the
 
 ⚖️ It protects everything that comes after it.
 
-- [ ] **0.1 Commit the current work.** `src/` has a lot of uncommitted improvements (measured step time, `distanceMap`, exploration by spawner, `recentlyPicked`, `MAX_WAITS`). Review `git diff --stat` with Tanvir, then commit: `git add src tools docs CLAUDE.md && git commit -m "BDI fixes after challenge 1"`. Do **not** add `.env`.
-- [ ] **0.2 Fix the sight-edge bug** (bug #1 in `docs/challenge1-postmortem.md`). `beliefs._withinObservation` still uses `<=`, but the server only shows tiles with `dx+dy < observation_distance` (slide 6). Better: use `sensing.positions`, the tiles the server says are visible right now (lab2 slide 4), and fall back to `<` only when `positions` is missing. Teach the idea first, and let Tanvir write it.
-- [ ] **0.3 Check the remaining postmortem bugs** (#3 capacity, #5 cooldown, #6 opportunistic pickup, #7 decay `'frame'`/`'1m'`/`'1h'`). For each one: read the current code, say whether it's fixed, and if not, guide the fix.
-- [ ] **0.4 Record a baseline** with `node tools/test-agent.mjs http://localhost:8080 45000` (local server). Save the JSON numbers to `docs/log.md`. Every later phase is compared against them.
+- [x] **0.1 Commit the current work.** (done 15 Dec: `a97ba43`) `src/` has a lot of uncommitted improvements (measured step time, `distanceMap`, exploration by spawner, `recentlyPicked`, `MAX_WAITS`). Review `git diff --stat` with Tanvir, then commit: `git add src tools docs CLAUDE.md && git commit -m "BDI fixes after challenge 1"`. Do **not** add `.env`.
+- [x] **0.2 Fix the sight-edge bug** (done 15 Dec: `positions` + `<` fallback. The current server uses `<=`; see `docs/log.md`) (bug #1 in `docs/challenge1-postmortem.md`). `beliefs._withinObservation` still uses `<=`, but the server only shows tiles with `dx+dy < observation_distance` (slide 6). Better: use `sensing.positions`, the tiles the server says are visible right now (lab2 slide 4), and fall back to `<` only when `positions` is missing. Teach the idea first, and let Tanvir write it.
+- [x] **0.3 Check the remaining postmortem bugs** (done 15 Dec: #5 cooldown, #6 opportunistic pickup, #7 decay parsing all fixed) (#3 capacity, #5 cooldown, #6 opportunistic pickup, #7 decay `'frame'`/`'1m'`/`'1h'`). For each one: read the current code, say whether it's fixed, and if not, guide the fix.
+- [x] **0.4 Record a baseline** (done 15 Dec, in `docs/log.md`) with `node tools/test-agent.mjs http://localhost:8080 45000` (local server). Save the JSON numbers to `docs/log.md`. Every later phase is compared against them.
 
-**Done when:** everything is committed, bug #1 is fixed, and the baseline is in `docs/log.md`.
+- [x] **0.5 React to tile changes** (`socket.onTile` → `grid.updateTile`). Added 15 Dec.
+- [x] **0.6 Sensing refresh while waiting.** With `observation_distance = -1` the server never sends sensing to a bot standing still (server bug, `Sensor.js:70`). The bot steps once when sensing goes quiet. Added 15 Dec.
+
+**Done when:** everything is committed, bug #1 is fixed, and the baseline is in `docs/log.md`. ✅ **Phase 0 done 15 Dec.**
 
 ---
 
 ## Phase 1: Finish lab8 (Tanvir codes, Claude Code only reviews) (1–2 days)
+
+> **Postponed (15 Dec):** Tanvir decided to go straight from Phase 0 to Phase 2 and come back to lab8 later.
+> Phase 2 still uses the lab8 ideas (memory, ReAct, planner–executor), so explain them as they come up.
 
 ⚖️ It teaches the LLM concepts (memory, tools, ReAct, planner–executor) that Phases 2 and 5 use.
 
@@ -186,7 +192,7 @@ Report outline (max 10 pages):
 ---
 
 ## Order, and what to cut if time runs out
-Order: 0 → 1 → 2 → 3 → 6.1–6.3 → 5 → 6.4–6.5 → 4 → 7 → 8.
+Order: 0 → 2 → 3 → 6.1–6.3 → 1 (lab8, postponed: do it before the LLM agent) → 5 → 6.4–6.5 → 4 → 7 → 8.
 (PDDL is placed late because it doesn't change any Challenge 2 score, but it **is** required for the exam, so don't skip it: at minimum do 4.1–4.3 with BFS fallback.)
 
 If behind, cut in this order: 6.5 → 6.4 → 3.2 → 4.5 → fewer tools in 5. **Never cut:** a stable BDI agent, a working LLM agent with memory/planner/replanner, PDDL with fallback, and the report.

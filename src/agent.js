@@ -56,6 +56,7 @@ export class Agent {
       this.lastSensingAt = Date.now();
     });
     socket.onMap((w, h, tiles) => grid.loadMap(w, h, tiles));
+    socket.onTile((tile) => grid.updateTile(tile)); // a tile changed mid-game
     socket.onConfig((config) => this._applyConfig(config));
 
     // The SDK exposes promises that resolve on the first matching event.
@@ -159,10 +160,16 @@ export class Agent {
       return p ? { x: p.x, y: p.y } : null;
     };
     const result = await this._goTo(targetGetter, () => this._shouldAbort(option));
-    if (result === 'arrived') {
+    const here = this.beliefs.myTile;
+    if (result === 'arrived' && this.beliefs.hasParcelAt(here.x, here.y)) {
       const picked = await this._tryPickup();
-      this.beliefs.onPickedUp(picked, this.beliefs.myTile);
+      this.beliefs.onPickedUp(picked, here);
       console.log(`picked up ${Array.isArray(picked) ? picked.length : '?'} parcel(s)`);
+    }
+    // Couldn't get there: ignore this parcel for a while, otherwise the next
+    // decision would choose the same stuck target again (postmortem bug #5).
+    if (result === 'unreachable' || result === 'blocked' || result === 'failed') {
+      this.beliefs.ignoreParcel(id, TUNABLES.UNREACHABLE_COOLDOWN_MS);
     }
     return result;
   }
@@ -171,7 +178,9 @@ export class Agent {
     // Fix the delivery target once (don't let it hop between equal tiles).
     const target = option.target;
     const result = await this._goTo(() => target, () => this._shouldAbort(option));
-    if (result === 'arrived') {
+    // The bag may already be empty: _goTo drops parcels as soon as it steps
+    // onto a delivery tile, so only put down if something is left.
+    if (result === 'arrived' && this.beliefs.carrying.size > 0) {
       const dropped = await this._tryPutdown();
       this.beliefs.onPutDown(dropped);
       console.log(`delivered ${Array.isArray(dropped) ? dropped.length : '?'} parcel(s), score=${this.beliefs.me.score}`);
@@ -221,14 +230,17 @@ export class Agent {
     // first round; from then on re-check before every step.
     let checkAbort = false;
     while (true) {
-      if (checkAbort && shouldAbort()) return 'aborted';
-      checkAbort = true;
       if (!this.beliefs.isSettled) { await sleep(20); continue; }
 
+      // First: is the job already finished (or impossible)? Only then ask
+      // whether a better plan exists, so a finished job isn't called 'aborted'.
       const me = this.beliefs.myTile;
       const target = targetGetter();
       if (!target) return 'gone';
       if (me.x === target.x && me.y === target.y) return 'arrived';
+
+      if (checkAbort && shouldAbort()) return 'aborted';
+      checkAbort = true;
 
       const blocked = this.beliefs.occupiedTiles();
       let path = this.grid.pathTo(me, target, blocked);
@@ -264,6 +276,12 @@ export class Agent {
         if (this.beliefs.carrying.size > 0 && this.grid.isDelivery(here.x, here.y)) {
           const dropped = await this._tryPutdown();
           this.beliefs.onPutDown(dropped);
+        }
+        // Opportunistic pickup: I'm standing on a free parcel and have room,
+        // so grab it on the way (postmortem bug #6).
+        if (this.beliefs.carrying.size < this.capacity && this.beliefs.hasParcelAt(here.x, here.y)) {
+          const picked = await this._tryPickup();
+          this.beliefs.onPickedUp(picked, here);
         }
       } else {
         failures++;

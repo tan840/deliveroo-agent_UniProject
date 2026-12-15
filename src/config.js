@@ -31,6 +31,9 @@ export const TUNABLES = {
   // (stops the bot from flip-flopping between two similar parcels)
   SWITCH_MARGIN: 1.5,
 
+  // after failing to reach a parcel, ignore it for this long (ms)
+  UNREACHABLE_COOLDOWN_MS: 5000,
+
   // failed moves in a row before giving up on a target
   MAX_MOVE_RETRIES: 3,
 
@@ -44,8 +47,10 @@ export const TUNABLES = {
 
 /**
  * Parse the server's "parcel decaying" setting into milliseconds-per-point.
- * The server may express it as the string 'infinite' (never decays), a number
- * of milliseconds, or a short string like '1s' / '500ms' / '2000'.
+ * The server runs a clock and the setting names one of its events:
+ *   'frame' (one clock tick, config.CLOCK ms, default 50), '1s', '2s', '5s',
+ *   '10s', '1m', '1h', or 'infinite' (parcels never decay).
+ * Plain numbers / '500ms' are accepted too, just in case.
  *
  * @param {any} config the IOConfig object from socket.onConfig
  * @returns {number|null} ms it takes a parcel to lose 1 reward point, or null
@@ -57,15 +62,18 @@ export function parseDecayMs(config) {
     return null; // parcels keep their reward forever
   }
   if (typeof setting === 'number' && setting > 0) return setting;
-  if (typeof setting === 'string') {
-    const m = setting.trim().match(/^(\d+(?:\.\d+)?)\s*(ms|s)?$/i);
-    if (m) {
-      const n = parseFloat(m[1]);
-      const unit = (m[2] || 'ms').toLowerCase();
-      return unit === 's' ? n * 1000 : n;
-    }
+  if (typeof setting !== 'string') return null;
+
+  if (setting.trim() === 'frame') return Number(config?.CLOCK) || 50;
+
+  const m = setting.trim().match(/^(\d+(?:\.\d+)?)\s*(ms|s|m|h)?$/i);
+  if (!m) {
+    console.warn(`Unknown decaying_event '${setting}', assuming no decay`);
+    return null;
   }
-  return null; 
+  const n = parseFloat(m[1]);
+  const msPerUnit = { ms: 1, s: 1000, m: 60000, h: 3600000 };
+  return n * msPerUnit[(m[2] || 'ms').toLowerCase()];
 }
 
 /**
