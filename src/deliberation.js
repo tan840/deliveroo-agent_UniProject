@@ -4,58 +4,67 @@
  *
  * Each tick we ask: given what I believe right now, what could I do, and which
  * is best? Three kinds of option exist:
- *   - pickup(parcel): go grab a specific free parcel
- *   - deliver:        carry what I hold to the nearest delivery tile
- *   - explore:        wander to discover new parcels (the fallback)
+ *   - pickup(parcel): go grab a specific free parcel, then deliver everything
+ *   - deliver:        carry what I hold to the nearest delivery tile now
+ *   - explore:        go and wait for / look for new parcels (the fallback)
  *
- * "Best" = highest score, where score trades reward against walking distance:
- *     pickup score  = decayedReward(parcel) - STEP_COST * stepsToParcel
- *     deliver score = carriedValue + DELIVER_BONUS*count - STEP_COST*stepsToDrop
- *     explore score = EXPLORE_SCORE (a low constant)
- *
- * The scores are deliberately simple and all in the same unit (reward points)
- * so they are directly comparable. Tune the weights in config.js.
+ * Every score answers the SAME question: "if I follow this plan, how many
+ * points do I bank at the delivery tile, minus what the walk costs?"
+ *     deliver = carried            - cost(stepsToDelivery,             n)
+ *     pickup  = carried + parcel   - cost(stepsToParcel + parcelToDel, n + 1)
+ * where cost(steps, k) = steps * (TIME_COST + k * lossPerParcelPerStep).
+ * Because both include `carried`, a pickup wins exactly when the parcel is
+ * worth more than the extra walk (the detour). This is what lets the bot
+ * collect many parcels before delivering.
  */
 
-import { TUNABLES} from './config.js';
+import { TUNABLES } from './config.js';
 
 /**
  * Generate and score every option available right now.
  * @param {import('./beliefs.js').Beliefs} beliefs
  * @param {import('./grid.js').Grid} grid
- * @param {number} stepCost reward lost per step (from config.deriveStepCost)
+ * @param {number} decayPerStep reward one parcel loses per step (0 if no decay)
+ * @param {number} capacity how many parcels I can carry (Infinity = no limit)
  * @returns {Array<{type:string, score:number, parcel?:object, target?:{x:number,y:number}}>}
  */
-export function generateOptions(beliefs, grid, stepCost, capacity = Infinity) {
+export function generateOptions(beliefs, grid, decayPerStep, capacity = Infinity) {
   const options = [];
   const me = beliefs.myTile;
-  const blocked = beliefs.occupiedTiles();
+  const dist = grid.distanceMap(me, beliefs.occupiedTiles()); // ONE search for everything
+  const n = beliefs.carrying.size;
+  const carried = beliefs.carriedValue();
 
-  // --- pickup options ----------------------------------------------------
-  for (const parcel of beliefs.availableParcels()) {
-    const steps = grid.distanceTo(me, parcel, blocked);
-    if (steps === Infinity) continue; // can't reach it (walls / one-way tiles)
-    const score = parcel.reward - stepCost * steps;
-    options.push({ type: 'pickup', parcel, target: { x: parcel.x, y: parcel.y }, score });
-  }
+  // Points lost walking `steps` while `k` parcels are losing value.
+  const lossPerParcel = Math.max(decayPerStep, TUNABLES.MIN_LOSS_PER_PARCEL);
+  const cost = (steps, k) => steps * (TUNABLES.TIME_COST + k * lossPerParcel);
 
-  // --- deliver option ----------------------------------------------------
-  const carriedCount = beliefs.carrying.size;
-  if (carriedCount > 0) {
-    const path = grid.pathToNearestDelivery(me, blocked);
-    if (path !== null) {
-      const steps = path.length;
-      const target = steps === 0 ? me : path[path.length - 1];
-      const targetLoad = Math.min(TUNABLES.TARGET_LOAD, capacity);
-      let score = beliefs.carriedValue() - stepCost * steps;
-      if (carriedCount >= targetLoad) score += TUNABLES.DELIVER_URGENCY;
-      else score -= TUNABLES.HOARD_PULL;
-      options.push({ type: 'deliver', target, score });
+  // --- pickup options (only if there is room in the bag) ------------------
+  if (n < capacity) {
+    for (const parcel of beliefs.availableParcels()) {
+      const toParcel = dist.get(`${parcel.x},${parcel.y}`);
+      const parcelToDelivery = grid.deliveryDistance(parcel.x, parcel.y);
+      if (toParcel === undefined || parcelToDelivery === Infinity) continue; // unreachable
+      const score = carried + parcel.reward - cost(toParcel + parcelToDelivery, n + 1);
+      options.push({ type: 'pickup', parcel, target: { x: parcel.x, y: parcel.y }, score });
     }
   }
 
-  // --- explore option (always available, low baseline) -------------------
-  options.push({ type: 'explore', score: TUNABLES.EXPLORE_SCORE });
+  // --- deliver option: the nearest delivery tile, read from the same map --
+  if (n > 0) {
+    let target = null;
+    let steps = Infinity;
+    for (const d of grid.deliveries) {
+      const s = dist.get(`${d.x},${d.y}`);
+      if (s !== undefined && s < steps) { steps = s; target = d; }
+    }
+    if (target) options.push({ type: 'deliver', target, score: carried - cost(steps, n) });
+  }
+
+  // --- explore: only when I have nothing to deliver (or can't deliver) ----
+  if (!options.some((o) => o.type === 'deliver')) {
+    options.push({ type: 'explore', score: TUNABLES.EXPLORE_SCORE });
+  }
 
   return options;
 }

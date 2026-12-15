@@ -12,27 +12,34 @@
  */
 
 export const TUNABLES = {
+  // times to wait for a blocking agent before giving up and re-planning
+  MAX_WAITS: 4,
 
-  STEP_COST_NO_DECAY: 0.6,
-  
-  MIN_STEP_COST: 0.1,
-  
+  // points every step costs, even with no decay: time spent walking is time
+  // not spent scoring. Higher = prefers nearby parcels more strongly.
+  TIME_COST: 0.1,
+
+  // minimum points one carried parcel "loses" per step, even with no decay.
+  // Stops the bot from hoarding forever (parcels in the bag score nothing
+  // until delivered). Higher = delivers sooner, with smaller loads.
+  MIN_LOSS_PER_PARCEL: 0.02,
+
+  // score of exploring/waiting: any reachable parcel worth more beats it
   EXPLORE_SCORE: 0.5,
-  
+
+  // a new plan must beat the current one by this many points to switch
+  // (stops the bot from flip-flopping between two similar parcels)
   SWITCH_MARGIN: 1.5,
-  
+
+  // failed moves in a row before giving up on a target
   MAX_MOVE_RETRIES: 3,
 
+  // while waiting: if no sensing arrived for this long, step once to make the
+  // server send a fresh one (see Agent._doExplore)
+  SENSING_REFRESH_MS: 1000,
+
+  // used until the server tells us its real movement duration
   DEFAULT_MOVE_DURATION: 500,
- 
-  EXPLORE_REPLAN_EVERY: 6,
-
-  TARGET_LOAD: 4,
-
-  DELIVER_URGENCY: 5,
-
-  HOARD_PULL: 4,
-  
 };
 
 /**
@@ -83,16 +90,15 @@ export function capacity(config) {
 }
 
 /**
- * Reward lost per step of walking. This is the heart of the distance/greed
- * trade-off: a parcel's value when you finally reach it is roughly
- *   reward - STEP_COST * (steps to walk there).
- * @param {any} config
- * @returns {number}
+ * Reward ONE parcel loses while I take one step.
+ *   points lost per step = (ms per step) / (ms per lost point)
+ * `stepMs` should be the REAL time a step takes (measured by the agent): with
+ * network delay it is often much longer than the server's movement_duration.
+ * @param {number|null} decayMs from parseDecayMs (null = no decay)
+ * @param {number} stepMs
+ * @returns {number} 0 when parcels never decay
  */
-export function deriveStepCost(config) {
-  const decayMs = parseDecayMs(config);
-  if (decayMs === null) return TUNABLES.STEP_COST_NO_DECAY;
-  // reward points lost per step = (ms per step) / (ms per lost point)
-  const perStep = moveDuration(config) / decayMs;
-  return Math.max(TUNABLES.MIN_STEP_COST, perStep);
+export function decayPerStep(decayMs, stepMs) {
+  if (decayMs === null) return 0;
+  return stepMs / decayMs;
 }

@@ -43,6 +43,10 @@ export class Grid {
     this.deliveries = [];
     /** @type {{x:number,y:number}[]} spawner tiles, used as explore targets */
     this.spawners = [];
+    /** @type {Map<string,number>} "x,y" -> steps to the nearest delivery tile */
+    this.deliveryDist = new Map();
+    /** @type {{x:number,y:number}|null} spawner closest to all other spawners */
+    this.waitSpot = null;
   }
 
   /**
@@ -65,6 +69,60 @@ export class Grid {
       this.tiles.set(key(t.x, t.y), type);
       if (this.isDeliveryType(type)) this.deliveries.push({ x: t.x, y: t.y });
       if (type === '1') this.spawners.push({ x: t.x, y: t.y });
+    }
+    // The map never changes during a game, so these are computed ONCE here
+    // instead of on every decision.
+    this._computeDeliveryDistances();
+    this._computeWaitSpot();
+  }
+
+  /**
+   * For every tile, the number of steps to the nearest delivery tile.
+   * Trick: search BACKWARDS, starting from all delivery tiles at once. Moving
+   * backwards from B we find every A that has a legal move A -> B (this keeps
+   * the one-way arrow rule correct).
+   */
+  _computeDeliveryDistances() {
+    this.deliveryDist = new Map();
+    const queue = [];
+    for (const d of this.deliveries) {
+      this.deliveryDist.set(key(d.x, d.y), 0);
+      queue.push(d);
+    }
+    for (let head = 0; head < queue.length; head++) {
+      const b = queue[head];
+      const steps = this.deliveryDist.get(key(b.x, b.y));
+      for (const { dir, dx, dy } of DIRECTIONS) {
+        const ax = b.x - dx;
+        const ay = b.y - dy;
+        if (this.deliveryDist.has(key(ax, ay))) continue;
+        if (!this.isWalkable(ax, ay) || !this.canEnter(b.x, b.y, dir)) continue;
+        this.deliveryDist.set(key(ax, ay), steps + 1);
+        queue.push({ x: ax, y: ay });
+      }
+    }
+  }
+
+  /** Steps from (x,y) to the nearest delivery tile (Infinity if impossible). */
+  deliveryDistance(x, y) {
+    return this.deliveryDist.get(key(x, y)) ?? Infinity;
+  }
+
+  /**
+   * The best place to wait when the whole map is visible and no parcel exists:
+   * the spawner with the smallest total distance to all other spawners.
+   */
+  _computeWaitSpot() {
+    this.waitSpot = null;
+    let bestTotal = Infinity;
+    for (const s of this.spawners) {
+      const dist = this.distanceMap(s);
+      let total = 0;
+      for (const o of this.spawners) total += dist.get(key(o.x, o.y)) ?? 1000;
+      if (total < bestTotal) {
+        bestTotal = total;
+        this.waitSpot = s;
+      }
     }
   }
 
@@ -119,51 +177,78 @@ export class Grid {
     const sy = Math.round(start.y);
     if (isGoal(sx, sy)) return []; // already there
 
-    const visited = new Set([key(sx, sy)]);
-    /** @type {Array<{x:number,y:number,path:{x:number,y:number,dir:string}[]}>} */
-    const queue = [{ x: sx, y: sy, path: [] }];
+    // cameFrom: "x,y" -> the tile we came from and the move we made. Storing
+    // only this (instead of copying the whole path at every tile) keeps BFS fast.
+    /** @type {Map<string, {x:number,y:number,dir:string}|null>} */
+    const cameFrom = new Map([[key(sx, sy), null]]);
+    const queue = [{ x: sx, y: sy }];
 
-    while (queue.length > 0) {
-      const node = queue.shift();
-      if (!node) break; // can't happen (length > 0), but tells the type checker node is defined
+    // `head` walks along the array: faster than queue.shift() on long queues.
+    for (let head = 0; head < queue.length; head++) {
+      const node = queue[head];
       for (const { dir, dx, dy } of DIRECTIONS) {
         const nx = node.x + dx;
         const ny = node.y + dy;
         const k = key(nx, ny);
-        if (visited.has(k)) continue;
+        if (cameFrom.has(k)) continue;
         if (!this.canEnter(nx, ny, dir)) continue;
 
         const goal = isGoal(nx, ny);
         // A blocked tile may be passed through only if it is the goal itself
         // (e.g. we must reach a parcel another agent happens to be standing on).
-        if (blocked.has(k) && !goal) {
-          continue;
-        }
+        if (blocked.has(k) && !goal) continue;
 
-        const path = [...node.path, { x: nx, y: ny, dir }];
-        if (goal) return path;
-        visited.add(k);
-        queue.push({ x: nx, y: ny, path });
+        cameFrom.set(k, { x: node.x, y: node.y, dir });
+        if (goal) return this._buildPath(cameFrom, nx, ny);
+        queue.push({ x: nx, y: ny });
       }
     }
     return null; // unreachable
   }
 
+  /** Walk the cameFrom links back from (x,y) to the start, then reverse. */
+  _buildPath(cameFrom, x, y) {
+    const path = [];
+    let link = cameFrom.get(key(x, y));
+    while (link) {
+      path.push({ x, y, dir: link.dir });
+      x = link.x;
+      y = link.y;
+      link = cameFrom.get(key(x, y));
+    }
+    return path.reverse();
+  }
+
+  /**
+   * ONE search that gives the distance from `start` to EVERY reachable tile.
+   * Deliberation uses this so that "how far is parcel X?" becomes a lookup
+   * instead of a separate BFS per parcel. Blocked tiles get a distance (you
+   * can reach them as a goal) but the search does not continue through them.
+   * @returns {Map<string,number>} "x,y" -> steps
+   */
+  distanceMap(start, blocked = new Set()) {
+    const sx = Math.round(start.x);
+    const sy = Math.round(start.y);
+    const dist = new Map([[key(sx, sy), 0]]);
+    const queue = [{ x: sx, y: sy }];
+    for (let head = 0; head < queue.length; head++) {
+      const node = queue[head];
+      const steps = dist.get(key(node.x, node.y));
+      for (const { dir, dx, dy } of DIRECTIONS) {
+        const nx = node.x + dx;
+        const ny = node.y + dy;
+        const k = key(nx, ny);
+        if (dist.has(k) || !this.canEnter(nx, ny, dir)) continue;
+        dist.set(k, steps + 1);
+        if (!blocked.has(k)) queue.push({ x: nx, y: ny });
+      }
+    }
+    return dist;
+  }
+
   /** Path to one exact tile. */
   pathTo(start, target, blocked) {
     return this.bfs(start, (x, y) => x === target.x && y === target.y, blocked);
-  }
-
-  /** Path to the nearest delivery tile (null if none reachable). */
-  pathToNearestDelivery(start, blocked) {
-    if (this.deliveries.length === 0) return null;
-    return this.bfs(start, (x, y) => this.isDelivery(x, y), blocked);
-  }
-
-  /** Number of steps to a tile, or Infinity if unreachable. */
-  distanceTo(start, target, blocked) {
-    const p = this.pathTo(start, target, blocked);
-    return p === null ? Infinity : p.length;
   }
 
   get ready() {

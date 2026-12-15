@@ -31,6 +31,9 @@ export class Beliefs {
 
     /** observation distance from server config, used to decide "should I be able to see this?" */
     this.observationDistance = 5;
+
+    /** @type {Map<string, number>} parcel id -> time I picked it up (ms) */
+    this.recentlyPicked = new Map();
   }
 
   /** Update my own position/score from a sensed self object or a move result. */
@@ -77,6 +80,12 @@ export class Beliefs {
         this.parcels.delete(p.id);
         continue;
       }
+      const pickedAt = this.recentlyPicked.get(p.id);
+      if (pickedAt && now - pickedAt < 1000) {
+        // I just picked it up, but the server hasn't confirmed yet. Don't
+        // forget it yet, but don't add it to free parcels either.
+        continue;
+      }
       // A free parcel on the ground: (re)remember it with a fresh timestamp.
       this.parcels.set(p.id, {
         id: p.id, x: p.x, y: p.y, carriedBy: null, reward: p.reward, seenAt: now,
@@ -107,18 +116,27 @@ export class Beliefs {
       if (this.rewardNow(parcel) <= 0) this.parcels.delete(id);
     }
 
+    // Forget "recently picked" entries once they are old enough not to matter.
+    for (const [id, pickedAt] of this.recentlyPicked) {
+      if (now - pickedAt > 1000) this.recentlyPicked.delete(id);
+    }
+
     // --- Agents ------------------------------------------------------------
+    const sensedAgents = new Set();
     for (const a of sensing.agents || []) {
-      // Skip agents with unknown or fractional coordinates: a fractional
-      // position means the agent is mid-move between tiles, so we can't treat
-      // either tile as reliably occupied.
       if (typeof a.x !== 'number' || typeof a.y !== 'number') continue;
-      if (!Number.isInteger(a.x) || !Number.isInteger(a.y)) continue;
+      if (a.id === this.me.id) continue;
+      sensedAgents.add(a.id);
+      // Keep the position even when it is fractional (agent mid-move, e.g.
+      // x = 3.6): occupiedTiles() then blocks BOTH tiles it is between.
       this.agents.set(a.id, { id: a.id, x: a.x, y: a.y, seenAt: now });
     }
-    // Age out stale agent sightings (haven't seen them for a while => forget).
+    // Revision: forget agents that are gone. If I should be able to see where
+    // an agent was and it is not in this snapshot, it left (or disconnected).
+    // Agents out of sight are kept for a while, then aged out.
     for (const [id, a] of this.agents) {
-      if (now - a.seenAt > 5000) this.agents.delete(id);
+      if (sensedAgents.has(id)) continue;
+      if (this._withinObservation(a.x, a.y) || now - a.seenAt > 5000) this.agents.delete(id);
     }
   }
 
@@ -162,21 +180,30 @@ export class Beliefs {
   /** Set of "x,y" tiles currently occupied by other agents (to route around). */
   occupiedTiles() {
     const set = new Set();
-    // Round: agents mid-move have fractional positions (e.g. 3.6) that
-    // would never match a "x,y" grid key.
-    for (const a of this.agents.values()) set.add(`${Math.round(a.x)},${Math.round(a.y)}`);
+    // An agent mid-move (e.g. x = 3.6) is between tiles 3 and 4: block both.
+    // For a settled agent, floor and ceil are the same tile.
+    for (const a of this.agents.values()) {
+      set.add(`${Math.floor(a.x)},${Math.floor(a.y)}`);
+      set.add(`${Math.ceil(a.x)},${Math.ceil(a.y)}`);
+    }
     return set;
   }
 
-  /** Record a successful pickup (authoritative list of parcels now carried). */
-  onPickedUp(pickedParcels) {
+  /**
+   * Record a successful pickup. The server's reply has NO parcel ids, only
+   * how many were picked. A pickup takes every parcel on my tile, so every
+   * free parcel I believe is on `tile` is now in my bag.
+   * @param {any[]} pickedParcels the server's reply to emitPickup()
+   * @param {{x:number,y:number}} tile where I stood when I picked up
+   */
+  onPickedUp(pickedParcels, tile) {
+    if (!Array.isArray(pickedParcels) || pickedParcels.length === 0) return;
     const now = Date.now();
-    for (const p of pickedParcels || []) {
-      // The pickup ack may only carry {id}; recover the reward from beliefs.
-      const known = this.parcels.get(p.id);
-      const reward = p.reward ?? known?.reward ?? 0;
-      this.carrying.set(p.id, { id: p.id, reward, seenAt: now });
-      this.parcels.delete(p.id);
+    for (const [id, parcel] of this.parcels) {
+      if (parcel.x !== tile.x || parcel.y !== tile.y) continue;
+      this.carrying.set(id, { id, reward: parcel.reward, seenAt: now });
+      this.recentlyPicked.set(id, now);
+      this.parcels.delete(id);
     }
   }
 

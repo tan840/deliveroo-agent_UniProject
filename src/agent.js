@@ -18,7 +18,7 @@ import { Beliefs } from './beliefs.js';
 import { Grid } from './grid.js';
 import { generateOptions, chooseBest, sameTarget } from './deliberation.js';
 import {
-  TUNABLES, parseDecayMs, moveDuration, deriveStepCost, capacity
+  TUNABLES, parseDecayMs, moveDuration, decayPerStep, capacity
 } from './config.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -32,11 +32,17 @@ export class Agent {
     this.beliefs = new Beliefs();
     this.grid = new Grid();
     this.config = {};
-    this.stepCost = TUNABLES.STEP_COST_NO_DECAY;
     this.moveDur = TUNABLES.DEFAULT_MOVE_DURATION;
+    /** REAL ms per step, measured on every move (network delay included) */
+    this.stepMs = TUNABLES.DEFAULT_MOVE_DURATION;
+    this.stepMeasured = false;
     this.capacity = Infinity;
     /** the option we're currently committed to (for logging/revision) */
     this.current = null;
+    /** @type {Map<string,number>} spawner "x,y" -> last time I could see it */
+    this.spawnerSeenAt = new Map();
+    /** time of the last sensing event from the server */
+    this.lastSensingAt = 0;
   }
 
   /** Subscribe to events and wait for the essentials (map, config, identity). */
@@ -44,7 +50,11 @@ export class Agent {
     const { socket, beliefs, grid } = this;
 
     // Keep beliefs live. These fire continuously for the whole game.
-    socket.onSensing((sensing) => beliefs.applySensing(sensing));
+    socket.onSensing((sensing) => {
+      beliefs.applySensing(sensing);
+      this._markSpawnersSeen();
+      this.lastSensingAt = Date.now();
+    });
     socket.onMap((w, h, tiles) => grid.loadMap(w, h, tiles));
     socket.onConfig((config) => this._applyConfig(config));
 
@@ -60,7 +70,8 @@ export class Agent {
 
     console.log(
       `Map ${grid.width}x${grid.height}, ${grid.deliveries.length} delivery tiles, ` +
-      `stepCost=${this.stepCost.toFixed(2)}, moveDur=${this.moveDur}ms`
+      `${grid.spawners.length} spawners, capacity=${this.capacity}, ` +
+      `decay=${this.beliefs.decayMs ?? 'none'}ms/point, moveDur=${this.moveDur}ms`
     );
   }
 
@@ -69,9 +80,17 @@ export class Agent {
     this.beliefs.decayMs = parseDecayMs(config);
     this.beliefs.observationDistance =
       config?.GAME?.player?.observation_distance ?? this.beliefs.observationDistance;
-    this.stepCost = deriveStepCost(config);
     this.moveDur = moveDuration(config);
+    if (!this.stepMeasured) this.stepMs = this.moveDur; // a guess until we measure
     this.capacity = capacity(config);
+  }
+
+  /** Remember when I last saw each spawner tile (used by exploration). */
+  _markSpawnersSeen() {
+    const now = Date.now();
+    for (const s of this.grid.spawners) {
+      if (this.beliefs._withinObservation(s.x, s.y)) this.spawnerSeenAt.set(`${s.x},${s.y}`, now);
+    }
   }
 
   // ──────────────────────────────────────────────────────────────────────
@@ -79,7 +98,8 @@ export class Agent {
   // ──────────────────────────────────────────────────────────────────────
 
   _bestOption() {
-    const options = generateOptions(this.beliefs, this.grid, this.stepCost, this.capacity);
+    const lossPerStep = decayPerStep(this.beliefs.decayMs, this.stepMs);
+    const options = generateOptions(this.beliefs, this.grid, lossPerStep, this.capacity);
     return { best: chooseBest(options), options };
   }
 
@@ -141,7 +161,7 @@ export class Agent {
     const result = await this._goTo(targetGetter, () => this._shouldAbort(option));
     if (result === 'arrived') {
       const picked = await this._tryPickup();
-      this.beliefs.onPickedUp(picked);
+      this.beliefs.onPickedUp(picked, this.beliefs.myTile);
       console.log(`picked up ${Array.isArray(picked) ? picked.length : '?'} parcel(s)`);
     }
     return result;
@@ -161,7 +181,21 @@ export class Agent {
 
   async _doExplore() {
     const target = this._chooseExploreTarget();
-    if (!target) { await sleep(this.moveDur); return 'gone'; }
+    const me = this.beliefs.myTile;
+    if (!target || (target.x === me.x && target.y === me.y)) {
+      // The server only sends sensing when something changes NEAR me, and
+      // with observation_distance -1 its check is broken: a bot standing still
+      // never hears about new parcels. So if sensing has gone quiet, take one
+      // step to a neighbour (the next decision walks me back). Moving always
+      // makes the server send a fresh, complete sensing.
+      if (Date.now() - this.lastSensingAt > TUNABLES.SENSING_REFRESH_MS) {
+        await this._stepToAnyNeighbour();
+        return 'refresh';
+      }
+      // Nothing better to do: stand still for a moment, then decide again.
+      await sleep(this.moveDur * 2);
+      return 'waiting';
+    }
     // Abort exploring the moment a worthwhile pickup/deliver appears.
     const exploreOption = { type: 'explore', score: TUNABLES.EXPLORE_SCORE };
     return this._goTo(() => target, () => this._shouldAbort(exploreOption));
@@ -183,8 +217,12 @@ export class Agent {
   async _goTo(targetGetter, shouldAbort) {
     let failures = 0;
     let waits = 0;
+    // The plan was chosen a moment ago, so skip the (costly) re-check on the
+    // first round; from then on re-check before every step.
+    let checkAbort = false;
     while (true) {
-      if (shouldAbort()) return 'aborted';
+      if (checkAbort && shouldAbort()) return 'aborted';
+      checkAbort = true;
       if (!this.beliefs.isSettled) { await sleep(20); continue; }
 
       const me = this.beliefs.myTile;
@@ -235,33 +273,69 @@ export class Agent {
     }
   }
 
+  /** Take one step onto any free neighbouring tile (used to refresh sensing). */
+  async _stepToAnyNeighbour() {
+    const me = this.beliefs.myTile;
+    const blocked = this.beliefs.occupiedTiles();
+    const moves = [['right', 1, 0], ['left', -1, 0], ['up', 0, 1], ['down', 0, -1]];
+    for (const [dir, dx, dy] of moves) {
+      const x = me.x + dx;
+      const y = me.y + dy;
+      if (blocked.has(`${x},${y}`) || !this.grid.canEnter(x, y, dir)) continue;
+      const res = await this._tryMove(dir);
+      if (res && typeof res.x === 'number') this.beliefs.updateMe(res);
+      return;
+    }
+  }
+
   /**
-   * Pick somewhere to wander to in search of parcels. Prefers parcel-spawner
-   * tiles (that's where parcels appear), falling back to any reachable tile.
-   * Samples a handful of random candidates and returns the first reachable one.
+   * Where to go when there is no parcel worth picking up.
+   *  1. I can see the whole map (observation_distance -1): walking around
+   *     discovers nothing, so wait at the spawner closest to all the others.
+   *  2. Limited sight: go to the spawner I have not seen for the longest
+   *     time, preferring nearby ones (walking there costs time too).
+   * Returns null when there is nowhere useful to go (then the bot waits).
    */
   _chooseExploreTarget() {
     const me = this.beliefs.myTile;
-    const blocked = this.beliefs.occupiedTiles();
-    const pool = this.grid.spawners.length
-      ? this.grid.spawners
-      : [...this.grid.tiles.keys()].map((k) => {
-          const [x, y] = k.split(',').map(Number);
-          return { x, y };
-        });
-    if (pool.length === 0) return null;
+    const dist = this.grid.distanceMap(me, this.beliefs.occupiedTiles());
 
-    for (let i = 0; i < 20; i++) {
-      const c = pool[Math.floor(Math.random() * pool.length)];
-      if (c.x === me.x && c.y === me.y) continue;
-      if (this.grid.distanceTo(me, c, blocked) !== Infinity) return c;
+    const spot = this.grid.waitSpot;
+    if (this.beliefs.observationDistance === -1 && spot && dist.has(`${spot.x},${spot.y}`)) {
+      return spot;
     }
-    return null;
+
+    const pool = this.grid.spawners.length ? this.grid.spawners : this.grid.deliveries;
+    const now = Date.now();
+    let best = null;
+    let bestScore = -Infinity;
+    let bestUnseenMs = 0;
+    for (const s of pool) {
+      const k = `${s.x},${s.y}`;
+      const steps = dist.get(k);
+      if (steps === undefined || steps === 0) continue; // unreachable, or I'm on it
+      // Cap at 30 s so that a far-away, never-seen tile can't win at any distance.
+      const unseenMs = Math.min(now - (this.spawnerSeenAt.get(k) ?? 0), 30000);
+      const score = unseenMs - steps * this.stepMs; // both in milliseconds
+      if (score > bestScore) { bestScore = score; best = s; bestUnseenMs = unseenMs; }
+    }
+    // Everything was seen in the last 2 s: nothing new to discover, just wait.
+    return bestUnseenMs < 2000 ? null : best;
   }
 
   async _tryMove(dir) {
-    try { return await this.socket.emitMove(dir); }
-    catch { return false; } // ack timed out / server hiccup → treat as a failed move
+    const started = Date.now();
+    try {
+      const res = await this.socket.emitMove(dir);
+      if (res) {
+        // Average the real step time (moving average, 80% old + 20% new).
+        this.stepMs = 0.8 * this.stepMs + 0.2 * (Date.now() - started);
+        this.stepMeasured = true;
+      }
+      return res;
+    } catch {
+      return false; // ack timed out / server hiccup -> treat as a failed move
+    }
   }
 
   async _tryPickup() {
